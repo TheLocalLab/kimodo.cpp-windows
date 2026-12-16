@@ -19,6 +19,7 @@
 #include <gguf.h>
 #if defined(KIMODO_HAVE_GGML_VULKAN)
 #include <ggml-vulkan.h>
+#include "vk_device.hpp"
 #endif
 
 namespace kimodo::detail {
@@ -83,7 +84,7 @@ std::expected<std::unique_ptr<ggml_motion_weights>, std::string> ggml_motion_wei
     }();
     if (!force_cpu) {
         configure_vulkan_f32_parity();
-        if (ggml_backend_vk_get_device_count() > 0) result->backend_ = ggml_backend_vk_init(0);
+        if (ggml_backend_vk_get_device_count() > 0) result->backend_ = ggml_backend_vk_init(detail::pick_vulkan_device());
     }
 #endif
     if (!result->backend_) {

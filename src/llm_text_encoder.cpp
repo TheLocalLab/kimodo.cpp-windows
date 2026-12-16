@@ -10,6 +10,7 @@
 #include <ggml-backend.h>
 #include <ggml-cpu.h>
 #include <ggml-vulkan.h>
+#include "vk_device.hpp"
 #include <gguf.h>
 
 #include <algorithm>
@@ -466,7 +467,7 @@ std::expected<std::unique_ptr<llm_text_encoder>, std::string> llm_text_encoder::
     auto result = std::unique_ptr<llm_text_encoder>(new llm_text_encoder);
     result->impl_ = std::make_unique<impl>();
 #if defined(KIMODO_HAVE_GGML_VULKAN)
-    if (use_vulkan() && ggml_backend_vk_get_device_count()) result->impl_->backend = ggml_backend_vk_init(0);
+    if (use_vulkan() && ggml_backend_vk_get_device_count()) result->impl_->backend = ggml_backend_vk_init(pick_vulkan_device());
 #endif
     if (!result->impl_->backend) {
         result->impl_->backend = ggml_backend_cpu_init();
