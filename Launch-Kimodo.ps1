@@ -21,7 +21,7 @@ param(
   [int]$Frames = 120,
   [int]$Steps = 50,
   [int]$Seed = 42,
-  [ValidateSet("generate", "demo")]
+  [ValidateSet("generate", "demo", "diagnose")]
   [string]$Mode = "generate",
   [string]$Model = "models/kimodo-soma-rp-v1.1-f32.gguf",
   [ValidateSet("q8_0", "bf16", "q6_k", "q5_k", "q4_k", "q4_k_m")]
@@ -81,6 +81,52 @@ function Find-Python {
   return $null
 }
 
+# --- diagnose mode: system + GPU info, file check, two timed test generations with VRAM peak -> one text file to send ---
+if ($Mode -eq "diagnose") {
+  $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+  $report = Join-Path $RepoRoot "kimodo-diagnose-$stamp.txt"
+  function Log([string]$line) { $line | Out-File -FilePath $report -Append -Encoding utf8; Write-Host $line }
+  Log "Kimodo diagnose $(Get-Date -Format s)  folder: $RepoRoot"
+  $ver = Join-Path $RepoRoot "VERSION.txt"; if (Test-Path -LiteralPath $ver) { Log ("Package: " + (Get-Content -LiteralPath $ver -Raw).Trim()) }
+  try {
+    $os = Get-CimInstance Win32_OperatingSystem; Log "Windows: $($os.Caption) $($os.Version)"
+    Log ("CPU: " + (Get-CimInstance Win32_Processor | Select-Object -First 1).Name)
+    Log ("RAM: {0:N1} GB" -f ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB))
+    foreach ($g in Get-CimInstance Win32_VideoController) { Log "GPU: $($g.Name) | driver $($g.DriverVersion)" }
+  } catch { Log "system info failed: $_" }
+  $vk = "C:\Windows\System32\vulkan-1.dll"
+  if (Test-Path -LiteralPath $vk) { Log ("Vulkan runtime: " + (Get-Item -LiteralPath $vk).VersionInfo.FileVersion) } else { Log "Vulkan runtime: MISSING (vulkan-1.dll)" }
+  $smi = (Get-Command nvidia-smi -ErrorAction SilentlyContinue).Source
+  if ($smi) { Log ("nvidia-smi: " + ((& $smi --query-gpu=name,driver_version,memory.total --format=csv,noheader) -join " | ")) }
+  foreach ($f in @($Model, "tokenizer.gguf") + @($QuantFiles.Values)) {
+    $fp = Join-Path $RepoRoot $f
+    if (Test-Path -LiteralPath $fp) { Log ("file: {0}  {1:N2} GB" -f $f, ((Get-Item -LiteralPath $fp).Length / 1GB)) }
+  }
+  Get-ChildItem Env: | Where-Object { $_.Name -like "KIMODO_*" -or $_.Name -like "GGML_*" } | ForEach-Object { Log "env: $($_.Name)=$($_.Value)" }
+  $gen = Join-Path $RepoRoot "build\Release\kmd-generate.exe"
+  if (-not (Test-Path -LiteralPath $gen)) { Log "kmd-generate.exe MISSING"; exit 1 }
+  if (-not $TextBundle) { $TextBundle = Resolve-TextBundle -Quant $TextQuant }
+  $promptFile = Join-Path $RepoRoot "diagnose-prompt.txt"; $Prompt | Out-File -FilePath $promptFile -Encoding utf8 -NoNewline
+  Log "test: prompt '$Prompt', 150 frames, 100 steps, encoder $TextBundle, KIMODO_TEXT_LAYER_CHUNK=$env:KIMODO_TEXT_LAYER_CHUNK, backend vulkan"
+  $env:KIMODO_BACKEND = "vulkan"
+  foreach ($run in 1, 2) {
+    $out = Join-Path $RepoRoot "diagnose-output\run$run"; New-Item -ItemType Directory -Path $out -Force | Out-Null
+    $errFile = Join-Path $out "stderr.txt"; $outFile = Join-Path $out "stdout.txt"
+    $sw = [System.Diagnostics.Stopwatch]::StartNew(); $peak = 0
+    $p = Start-Process -FilePath $gen -ArgumentList @("`"$Model`"", "`"$TextBundle`"", "`"$promptFile`"", "150", "100", "42", "`"$out`"") `
+         -WorkingDirectory $RepoRoot -NoNewWindow -PassThru -RedirectStandardError $errFile -RedirectStandardOutput $outFile
+    while (-not $p.HasExited) {
+      if ($smi) { $used = [int](((& $smi --query-gpu=memory.used --format=csv,noheader,nounits) | Select-Object -First 1).Trim()); if ($used -gt $peak) { $peak = $used } }
+      Start-Sleep -Milliseconds 500
+    }
+    $sw.Stop()
+    Log ("run {0}: exit {1}, {2:N1} s, peak GPU memory {3:N1} GB (whole card, incl. other apps)" -f $run, $p.ExitCode, $sw.Elapsed.TotalSeconds, ($peak / 1024))
+    foreach ($l in (Get-Content -LiteralPath $errFile -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $outFile -ErrorAction SilentlyContinue)) { Log "  | $l" }
+  }
+  Log ""; Log "Done. Send this file: $report"
+  exit 0
+}
+
 if ($Mode -eq "demo") {
   $genExe = Join-Path $RepoRoot "build\Release\kmd-generate.exe"
   if (-not (Test-Path -LiteralPath $genExe)) { throw "Missing $genExe. Build first: cmake --build build --config Release" }
@@ -103,15 +149,19 @@ if ($Mode -eq "demo") {
   Write-Host "Starting demo at http://$Addr (Ctrl+C to stop)..."
   Write-Host "Note: only models with downloaded GGUFs are selectable; others correctly show coming soon."
   $demoExe = Join-Path $RepoRoot "demo\demo.exe"
+  $uiLog = Join-Path $RepoRoot ("kimodo-ui-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".log")
+  Write-Host "Logging to $uiLog (send this file if something goes wrong)"
   if (Test-Path -LiteralPath $demoExe) {
-    & $demoExe @demoArgs
+    $ErrorActionPreference = "Continue"     # PS 5.1 turns redirected native stderr into errors
+    & $demoExe @demoArgs 2>&1 | ForEach-Object { "$(Get-Date -Format HH:mm:ss) $_" } | Tee-Object -FilePath $uiLog -Append
     exit $LASTEXITCODE
   }
   $go = $null
   try { $go = (Get-Command go -ErrorAction Stop).Source } catch {}
   if (-not $go -and (Test-Path -LiteralPath "C:\Program Files\Go\bin\go.exe")) { $go = "C:\Program Files\Go\bin\go.exe" }
   if (-not $go) { throw "Neither demo\demo.exe nor Go found. Re-download the package or install Go from https://go.dev/dl/." }
-  & $go run ./demo @demoArgs
+  $ErrorActionPreference = "Continue"
+  & $go run ./demo @demoArgs 2>&1 | ForEach-Object { "$(Get-Date -Format HH:mm:ss) $_" } | Tee-Object -FilePath $uiLog -Append
   exit $LASTEXITCODE
 }
 
@@ -130,8 +180,13 @@ $promptFile = Join-Path $RepoRoot "prompt.txt"
 $Prompt | Out-File -FilePath $promptFile -Encoding utf8 -NoNewline
 Write-Host "Prompt: $Prompt"
 
-& $gen $Model $TextBundle $promptFile $Frames $Steps $Seed $OutDir
-if ($LASTEXITCODE -ne 0) { throw "kmd-generate failed with exit code $LASTEXITCODE" }
+$genLog = Join-Path $RepoRoot "kimodo-generate.log"
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$ErrorActionPreference = "Continue"
+& $gen $Model $TextBundle $promptFile $Frames $Steps $Seed $OutDir 2>&1 | ForEach-Object { "$(Get-Date -Format HH:mm:ss) $_" } | Tee-Object -FilePath $genLog -Append
+$code = $LASTEXITCODE; $ErrorActionPreference = "Stop"; $sw.Stop()
+"$(Get-Date -Format HH:mm:ss) generate: $Frames frames, $Steps steps, $TextBundle -> exit $code in $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s" | Tee-Object -FilePath $genLog -Append
+if ($code -ne 0) { throw "kmd-generate failed with exit code $code (log: $genLog)" }
 
 & $python (Join-Path $RepoRoot "scripts/export_glb.py") --motion-dir (Join-Path $RepoRoot $OutDir) --output (Join-Path $RepoRoot "$OutDir/animation.glb")
 if ($LASTEXITCODE -ne 0) { throw "export_glb.py failed with exit code $LASTEXITCODE" }
