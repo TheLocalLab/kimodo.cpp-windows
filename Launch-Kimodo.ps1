@@ -107,8 +107,9 @@ if ($Mode -eq "diagnose") {
   if (-not (Test-Path -LiteralPath $gen)) { Log "kmd-generate.exe MISSING"; exit 1 }
   if (-not $TextBundle) { $TextBundle = Resolve-TextBundle -Quant $TextQuant }
   $promptFile = Join-Path $RepoRoot "diagnose-prompt.txt"; $Prompt | Out-File -FilePath $promptFile -Encoding utf8 -NoNewline
-  Log "test: prompt '$Prompt', 150 frames, 100 steps, encoder $TextBundle, KIMODO_TEXT_LAYER_CHUNK=$env:KIMODO_TEXT_LAYER_CHUNK, backend vulkan"
+  Log "test: prompt '$Prompt', 150 frames, 100 steps, encoder $TextBundle, KIMODO_TEXT_LAYER_CHUNK=$env:KIMODO_TEXT_LAYER_CHUNK, backend vulkan, KIMODO_PROFILE=1"
   $env:KIMODO_BACKEND = "vulkan"
+  $env:KIMODO_PROFILE = "1"          # kimodo.cpp phase timings (text upload/encode, motion steps) in the report
   foreach ($run in 1, 2) {
     $out = Join-Path $RepoRoot "diagnose-output\run$run"; New-Item -ItemType Directory -Path $out -Force | Out-Null
     $errFile = Join-Path $out "stderr.txt"; $outFile = Join-Path $out "stdout.txt"
