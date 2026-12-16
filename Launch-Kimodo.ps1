@@ -116,11 +116,12 @@ if ($Mode -eq "diagnose") {
     $sw = [System.Diagnostics.Stopwatch]::StartNew(); $peak = 0
     $p = Start-Process -FilePath $gen -ArgumentList @("`"$Model`"", "`"$TextBundle`"", "`"$promptFile`"", "150", "100", "42", "`"$out`"") `
          -WorkingDirectory $RepoRoot -NoNewWindow -PassThru -RedirectStandardError $errFile -RedirectStandardOutput $outFile
+    $null = $p.Handle                  # keep the handle, or ExitCode comes back empty after the process ends
     while (-not $p.HasExited) {
       if ($smi) { $used = [int](((& $smi --query-gpu=memory.used --format=csv,noheader,nounits) | Select-Object -First 1).Trim()); if ($used -gt $peak) { $peak = $used } }
       Start-Sleep -Milliseconds 500
     }
-    $sw.Stop()
+    $p.WaitForExit(); $sw.Stop()
     Log ("run {0}: exit {1}, {2:N1} s, peak GPU memory {3:N1} GB (whole card, incl. other apps)" -f $run, $p.ExitCode, $sw.Elapsed.TotalSeconds, ($peak / 1024))
     foreach ($l in (Get-Content -LiteralPath $errFile -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $outFile -ErrorAction SilentlyContinue)) { Log "  | $l" }
   }
